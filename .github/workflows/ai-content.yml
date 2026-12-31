@@ -1,132 +1,348 @@
-name: AI Content Draft
+name: AI Content Auto Publish
+
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 0 * * 1,4'
+    - cron: '17 0 * * *'
+
 permissions:
   contents: write
-  pull-requests: write
+
 concurrency:
-  group: ai-content-draft
+  group: cloudflare-pages-production
   cancel-in-progress: false
+
 jobs:
-  draft:
+  publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
+
     steps:
       - uses: actions/checkout@v4
-      - name: Generate and validate draft
+
+      - name: Generate and validate article
+        id: generate
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          if [ "$(gh pr list --state open --head ai-content-draft --json number --jq 'length')" != 0 ]; then
-            echo 'Existing draft awaits review'; exit 0
-          fi
           python - <<'PY'
-          import time, urllib.error, os, json, urllib.request, zipfile, html, re, pathlib, xml.etree.ElementTree as ET
-          from datetime import date
+          import os
+          import time
+          import json
+          import re
+          import html
+          import pathlib
+          import zipfile
+          import urllib.request
+          import urllib.error
+          import xml.etree.ElementTree as ET
+
           z = pathlib.Path('kurashi-tools-v6.zip')
           base = 'https://kurashi-tools-eqz.pages.dev'
+
           with zipfile.ZipFile(z) as f:
               assert f.testzip() is None
-              files = {n: f.read(n) for n in f.namelist() if not n.endswith('/')}
+              files = {
+                  n: f.read(n)
+                  for n in f.namelist()
+                  if not n.endswith('/')
+              }
+
           home = files['index.html'].decode()
+
           topics = [
-              ('rent-split-example','家賃12万円を6対4で分担する例','rent',120000,60),
-              ('food-budget-example','食費3万円を週単位で管理する例','food',30000,25),
-              ('subscription-example','月額2000円のサブスクを年間予算に換算する例','subscription',2000,12),
-              ('saving-example','毎月2万円を12か月積み立てる例','saving',20000,12)
+              ('rent-split-example','家賃12万円を6対4で分担する例','rent',120000,60,'split'),
+              ('food-budget-example','食費3万円を週単位で管理する例','food',30000,4,'divide'),
+              ('subscription-example','月額2000円のサブスクを年間予算に換算する例','subscription',2000,12,'multiply'),
+              ('saving-example','毎月2万円を12か月積み立てる例','saving',20000,12,'multiply'),
+              ('rent-split-100000','家賃10万円を7対3で分担する場合','rent',100000,70,'split'),
+              ('rent-split-150000','家賃15万円を折半する場合','rent',150000,50,'split'),
+              ('saving-30000','毎月3万円を1年間貯金するといくら？','saving',30000,12,'multiply'),
+              ('saving-50000','毎月5万円を2年間貯金する場合','saving',50000,24,'multiply'),
+              ('subscription-980','月額980円のサブスクの年間費用','subscription',980,12,'multiply'),
+              ('subscription-5000','月額5000円の固定費を年間で考える','subscription',5000,12,'multiply'),
+              ('food-budget-40000','食費4万円を週単位で管理する方法','food',40000,4,'divide'),
+              ('food-budget-60000','二人暮らしの食費6万円の管理方法','food',60000,4,'divide'),
+              ('saving-10000','毎月1万円を3年間貯金する場合','saving',10000,36,'multiply'),
+              ('saving-20000-24','毎月2万円を2年間貯金する場合','saving',20000,24,'multiply'),
+              ('saving-40000','毎月4万円を1年間貯金する場合','saving',40000,12,'multiply'),
+              ('rent-split-80000','家賃8万円を6対4で分担する場合','rent',80000,60,'split'),
+              ('rent-split-140000','家賃14万円を7対3で分担する場合','rent',140000,70,'split'),
+              ('subscription-1500','月額1500円のサービスの年間費用','subscription',1500,12,'multiply'),
+              ('food-budget-20000','月2万円の食費を週単位で管理する方法','food',20000,4,'divide'),
+              ('saving-60000','毎月6万円を1年間貯金する場合','saving',60000,12,'multiply')
           ]
-          topic = next((t for t in topics if t[0]+'.html' not in files), None)
+
+          topic = next(
+              (
+                  t for t in topics
+                  if t[0]+'.html' not in files
+                  and t[2]+'.html' in files
+              ),
+              None
+          )
+
           if topic is None:
-              print('All curated topics completed')
+              print('No eligible unused topics')
               raise SystemExit(0)
-          slug,title,tool,a,b = topic
-          assert tool+'.html' in files
-          if tool=='rent':
-              fact=f'{a:,}円の60%は{a*60//100:,}円、40%は{a*40//100:,}円です。'
-          elif tool=='food':
-              fact='30,000円を4週間に均等配分すると週7,500円です。月の日数によって調整が必要です。'
+
+          slug,title,tool,a,b,mode = topic
+
+          if mode == 'split':
+              x = a*b//100
+              y = a-x
+              fact = (
+                  f'{a:,}円の{b}%は{x:,}円、'
+                  f'{100-b}%は{y:,}円です。'
+              )
+          elif mode == 'divide':
+              fact = (
+                  f'{a:,}円を{b}週間に均等配分すると'
+                  f'週{a//b:,}円です。'
+                  '実際には月の日数に応じて調整してください。'
+              )
           else:
-              fact=f'{a:,}円 × {b}か月 = {a*b:,}円です。'
-          prompt=f'日本語の生活費解説記事の下書き。題名: {title}。確定した計算例: {fact}。数字（漢数字も含む）、制度、税、投資、外部リンク、HTML、Markdownを追加せず、実践方法と注意点を普通の文章で3段落、合計300〜600文字。本文だけを返す。'
-          req=urllib.request.Request(
+              fact = f'{a:,}円 × {b}か月 = {a*b:,}円です。'
+
+          prompt = (
+              '日本語の生活費解説記事を書いてください。'
+              f'題名：{title}。'
+              f'確定済みの計算結果：{fact}。'
+              '計算結果は本文で繰り返さない。'
+              '具体的な管理方法、失敗を防ぐ工夫、注意点を書く。'
+              '数字や金額、税制、法律、投資、外部URLは追加しない。'
+              '見出し、Markdown、HTMLは不要。'
+              '断定的な保証や誇張表現は禁止。'
+              '自然な日本語で三段落、300〜600文字。'
+              '本文だけを返してください。'
+          )
+
+          req = urllib.request.Request(
               'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',
               data=json.dumps({
-                  'contents':[{'parts':[{'text':prompt}]}],
-                  'generationConfig':{'maxOutputTokens':4096}
+                  'contents':[
+                      {'parts':[{'text':prompt}]}
+                  ],
+                  'generationConfig':{
+                      'maxOutputTokens':4096
+                  }
               }).encode(),
               headers={
                   'x-goog-api-key':os.environ['GEMINI_API_KEY'],
                   'Content-Type':'application/json'
               }
           )
+
           for attempt in range(3):
               try:
-                  with urllib.request.urlopen(req,timeout=180) as r:
+                  with urllib.request.urlopen(
+                      req,timeout=180
+                  ) as r:
                       result=json.load(r)
                   break
               except urllib.error.HTTPError as e:
                   if e.code not in (500,502,503,504) or attempt==2:
                       raise
-                  print(f'Temporary HTTP {e.code}; retrying')
-              except (TimeoutError, urllib.error.URLError):
+                  print(f'Temporary HTTP {e.code}')
+              except (TimeoutError,urllib.error.URLError):
                   if attempt==2:
                       raise
-                  print('Temporary connection failure; retrying')
+                  print('Temporary connection failure')
+
               time.sleep(15*(attempt+1))
+
           c=result['candidates'][0]
+
           if c.get('finishReason')!='STOP':
               raise ValueError('Incomplete response')
+
           body='\n'.join(
               p.get('text','')
               for p in c['content']['parts']
               if not p.get('thought')
           ).strip()
-          body=re.sub(r'(?m)^\s*#{1,6}\s+', '', body)
+
+          body=re.sub(r'(?m)^\s*#{1,6}\s+','',body)
           body=body.replace('**','').replace('__','').strip()
-          issues=[]
-          if not 100<=len(body)<=1500:
-              issues.append(f'length={len(body)} (expected 100–1500)')
+
+          if not 150<=len(body)<=1500:
+              raise ValueError('Invalid article length')
+
           if re.search(r'[<>]|https?://',body):
-              issues.append('HTML or external URL detected')
-          if issues:
-              raise ValueError('Draft rejected: '+ '; '.join(issues))
+              raise ValueError('Unexpected HTML or URL')
+
           if re.search(r'[0-9０-９]',body):
-              print('Review required: AI body contains numbers; verify before merging')
-          print(f'Draft passed structural checks: {len(body)} characters; factual review still required')
-          head=home.split('</head>',1)[0]
-          head=re.sub(r'<title>.*?</title>',f'<title>{title} | くらし計算室</title>',head)
-          head=re.sub(r'(<meta name="description" content=")[^"]*',lambda m:m[1]+html.escape(title+'の計算例と注意点',quote=True),head)
-          head=head.replace(base+'/"',base+'/'+slug+'"')
-          paragraphs=''.join('<p>'+html.escape(p.strip())+'</p>' for p in body.splitlines() if p.strip())
-          files[slug+'.html']=(head+'</head><body><header><a href="/">くらし計算室</a></header><main><h1>'+title+'</h1><article><h2>計算例</h2><p>'+fact+'</p><h2>使い方と注意点</h2>'+paragraphs+'</article><p><a href="/'+tool+'">関連する無料計算ツール</a></p><p><a href="/">トップへ戻る</a> ・ <a href="/privacy">プライバシー</a></p></main></body></html>').encode()
+              raise ValueError('Unexpected numeric claims')
+
+          if any(w in body for w in [
+              '絶対に儲かる',
+              '必ず成功',
+              '確実に稼げる',
+              '元本保証'
+          ]):
+              raise ValueError('Unsupported guarantee')
+
+          assert '</head>' in home
           assert '</main>' in home
-          files['index.html']=home.replace('</main>',f'<p><a href="/{slug}">{title}</a></p></main>',1).encode()
+
+          head=home.split('</head>',1)[0]
+
+          head=re.sub(
+              r'<title>.*?</title>',
+              '<title>'+html.escape(title)+' | くらし計算室</title>',
+              head,
+              flags=re.S
+          )
+
+          head=re.sub(
+              r'(<meta name="description" content=")[^"]*',
+              lambda m:m[1]+html.escape(
+                  title+'の計算例と家計管理の注意点',
+                  quote=True
+              ),
+              head
+          )
+
+          head=head.replace(
+              base+'/"',
+              base+'/'+slug+'"'
+          )
+
+          paragraphs=''.join(
+              '<p>'+html.escape(p.strip())+'</p>'
+              for p in body.splitlines()
+              if p.strip()
+          )
+
+          tool_names={
+              'rent':'家賃計算ツール',
+              'food':'食費計算ツール',
+              'subscription':'サブスク費用計算ツール',
+              'saving':'貯金計算ツール'
+          }
+
+          article=(
+              head+'</head><body>'
+              '<header><a href="/">くらし計算室</a></header>'
+              '<main><h1>'+html.escape(title)+'</h1>'
+              '<article><h2>計算例</h2>'
+              '<p>'+html.escape(fact)+'</p>'
+              '<h2>使い方と注意点</h2>'
+              +paragraphs+'</article>'
+              '<h2>関連する無料計算ツール</h2>'
+              '<p><a href="/'+tool+'">'
+              +tool_names[tool]+'を使う</a></p>'
+              '<p><a href="/">すべての計算ツールを見る</a></p>'
+              '<p><a href="/privacy">プライバシー</a></p>'
+              '</main></body></html>'
+          )
+
+          original=dict(files)
+
+          files[slug+'.html']=article.encode()
+
+          files['index.html']=home.replace(
+              '</main>',
+              '<p><a href="/'+slug+'">'
+              +html.escape(title)+'</a></p></main>',
+              1
+          ).encode()
+
           ns='http://www.sitemaps.org/schemas/sitemap/0.9'
           ET.register_namespace('',ns)
+
           root=ET.fromstring(files['sitemap.xml'])
           url=base+'/'+slug
-          assert url not in [e.text for e in root.iter('{'+ns+'}loc')]
-          ET.SubElement(ET.SubElement(root,'{'+ns+'}url'),'{'+ns+'}loc').text=url
-          files['sitemap.xml']=ET.tostring(root,encoding='utf-8',xml_declaration=True)
-          files['sitemap.txt']=(files['sitemap.txt'].decode().rstrip()+'\n'+url+'\n').encode()
+
+          assert url not in [
+              e.text for e in root.iter('{'+ns+'}loc')
+          ]
+
+          ET.SubElement(
+              ET.SubElement(root,'{'+ns+'}url'),
+              '{'+ns+'}loc'
+          ).text=url
+
+          files['sitemap.xml']=ET.tostring(
+              root,
+              encoding='utf-8',
+              xml_declaration=True
+          )
+
+          files['sitemap.txt']=(
+              files['sitemap.txt'].decode().rstrip()
+              +'\n'+url+'\n'
+          ).encode()
+
+          allowed={
+              'index.html',
+              'sitemap.xml',
+              'sitemap.txt'
+          }
+
+          for n,data in original.items():
+              if n not in allowed:
+                  assert files[n]==data
+
+          assert any(
+              re.fullmatch(r'google[^/]*\.html',n)
+              for n in files
+          )
+
+          ET.fromstring(files['sitemap.xml'])
+
           tmp=z.with_suffix('.tmp')
-          with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as f:
+
+          with zipfile.ZipFile(
+              tmp,'w',zipfile.ZIP_DEFLATED
+          ) as f:
               for n,data in files.items():
                   f.writestr(n,data)
+
           with zipfile.ZipFile(tmp) as f:
               assert f.testzip() is None
+
           tmp.replace(z)
-          pathlib.Path('draft-review.md').write_text('公開前にAI本文の数値・事実・表現を確認してください。\n\n'+title+'\n\n'+fact+'\n\n'+body,encoding='utf-8')
+
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('changed=true\n')
+
+          print('Article generated:',title)
+          print('URL:',url)
           PY
-          if git diff --quiet -- kurashi-tools-v6.zip; then exit 0; fi
+
+      - name: Setup Node.js
+        if: steps.generate.outputs.changed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Extract and validate website
+        if: steps.generate.outputs.changed == 'true'
+        run: |
+          unzip -t kurashi-tools-v6.zip
+          mkdir -p dist
+          unzip -q kurashi-tools-v6.zip -d dist
+          test -f dist/index.html
+          test -f dist/sitemap.xml
+          find dist -maxdepth 1 -name 'google*.html' | grep -q .
+          python -c "import xml.etree.ElementTree as ET; ET.parse('dist/sitemap.xml')"
+
+      - name: Save website
+        if: steps.generate.outputs.changed == 'true'
+        run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git checkout -B ai-content-draft
           git add kurashi-tools-v6.zip
-          git commit -m 'Add reviewed-topic article draft'
-          git push --force-with-lease origin ai-content-draft
-          gh pr create --base main --head ai-content-draft --title '記事の公開前レビュー（数値・事実確認必須）' --body-file draft-review.md
+          git commit -m 'Automatically add validated article'
+          git push origin HEAD:main
+
+      - name: Deploy to Cloudflare
+        if: steps.generate.outputs.changed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name=kurashi-tools \
+            --branch=main
