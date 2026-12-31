@@ -1,0 +1,52 @@
+name: Deploy to Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "kurashi-tools-v6.zip"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pages-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Extract website
+        run: |
+          unzip -t kurashi-tools-v6.zip
+          mkdir -p dist
+          unzip -q kurashi-tools-v6.zip -d dist
+
+      - name: Validate website
+        run: |
+          test -f dist/index.html
+          test -f dist/sitemap.xml
+          find dist -maxdepth 1 -name 'google*.html' | grep -q .
+          python -c "import xml.etree.ElementTree as ET; ET.parse('dist/sitemap.xml')"
+
+      - name: Deploy to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name=kurashi-tools-eqz \
+            --branch=main
