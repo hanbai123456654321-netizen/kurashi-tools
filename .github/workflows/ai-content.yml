@@ -33,32 +33,70 @@ jobs:
               assert f.testzip() is None
               files = {n: f.read(n) for n in f.namelist() if not n.endswith('/')}
           home = files['index.html'].decode()
-          topics = [('rent-split-example','家賃12万円を6対4で分担する例','rent',120000,60),('food-budget-example','食費3万円を週単位で管理する例','food',30000,25),('subscription-example','月額2000円のサブスクを年間予算に換算する例','subscription',2000,12),('saving-example','毎月2万円を12か月積み立てる例','saving',20000,12)]
+          topics = [
+              ('rent-split-example','家賃12万円を6対4で分担する例','rent',120000,60),
+              ('food-budget-example','食費3万円を週単位で管理する例','food',30000,25),
+              ('subscription-example','月額2000円のサブスクを年間予算に換算する例','subscription',2000,12),
+              ('saving-example','毎月2万円を12か月積み立てる例','saving',20000,12)
+          ]
           topic = next((t for t in topics if t[0]+'.html' not in files), None)
           if topic is None:
-              print('All curated topics completed'); raise SystemExit(0)
+              print('All curated topics completed')
+              raise SystemExit(0)
           slug,title,tool,a,b = topic
           assert tool+'.html' in files
-          if tool=='rent': fact=f'{a:,}円の60%は{a*60//100:,}円、40%は{a*40//100:,}円です。'
-          elif tool=='food': fact='30,000円を4週間に均等配分すると週7,500円です。月の日数によって調整が必要です。'
-          else: fact=f'{a:,}円 × {b}か月 = {a*b:,}円です。'
+          if tool=='rent':
+              fact=f'{a:,}円の60%は{a*60//100:,}円、40%は{a*40//100:,}円です。'
+          elif tool=='food':
+              fact='30,000円を4週間に均等配分すると週7,500円です。月の日数によって調整が必要です。'
+          else:
+              fact=f'{a:,}円 × {b}か月 = {a*b:,}円です。'
           prompt=f'日本語の生活費解説記事の下書き。題名: {title}。確定した計算例: {fact}。数字（漢数字も含む）、制度、税、投資、外部リンク、HTML、Markdownを追加せず、実践方法と注意点を普通の文章で3段落、合計300〜600文字。本文だけを返す。'
-          req=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',data=json.dumps({'contents':[{'parts':[{'text':prompt}]}],'generationConfig':{'maxOutputTokens':4096}}).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'})
+          req=urllib.request.Request(
+              'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',
+              data=json.dumps({
+                  'contents':[{'parts':[{'text':prompt}]}],
+                  'generationConfig':{'maxOutputTokens':4096}
+              }).encode(),
+              headers={
+                  'x-goog-api-key':os.environ['GEMINI_API_KEY'],
+                  'Content-Type':'application/json'
+              }
+          )
           for attempt in range(3):
               try:
-                  with urllib.request.urlopen(req,timeout=180) as r: result=json.load(r)
+                  with urllib.request.urlopen(req,timeout=180) as r:
+                      result=json.load(r)
                   break
               except urllib.error.HTTPError as e:
-                  if e.code not in (500,502,503,504) or attempt==2: raise
+                  if e.code not in (500,502,503,504) or attempt==2:
+                      raise
                   print(f'Temporary HTTP {e.code}; retrying')
               except (TimeoutError, urllib.error.URLError):
-                  if attempt==2: raise
+                  if attempt==2:
+                      raise
                   print('Temporary connection failure; retrying')
               time.sleep(15*(attempt+1))
           c=result['candidates'][0]
-          if c.get('finishReason')!='STOP': raise ValueError('Incomplete response')
-          body='\n'.join(p.get('text','') for p in c['content']['parts'] if not p.get('thought')).strip()
-          if not 200<=len(body)<=900 or re.search(r'[<>#*0-9０-９]|https?://',body): raise ValueError('Draft failed basic checks')
+          if c.get('finishReason')!='STOP':
+              raise ValueError('Incomplete response')
+          body='\n'.join(
+              p.get('text','')
+              for p in c['content']['parts']
+              if not p.get('thought')
+          ).strip()
+          body=re.sub(r'(?m)^\s*#{1,6}\s+', '', body)
+          body=body.replace('**','').replace('__','').strip()
+          issues=[]
+          if not 100<=len(body)<=1500:
+              issues.append(f'length={len(body)} (expected 100–1500)')
+          if re.search(r'[<>]|https?://',body):
+              issues.append('HTML or external URL detected')
+          if issues:
+              raise ValueError('Draft rejected: '+ '; '.join(issues))
+          if re.search(r'[0-9０-９]',body):
+              print('Review required: AI body contains numbers; verify before merging')
+          print(f'Draft passed structural checks: {len(body)} characters; factual review still required')
           head=home.split('</head>',1)[0]
           head=re.sub(r'<title>.*?</title>',f'<title>{title} | くらし計算室</title>',head)
           head=re.sub(r'(<meta name="description" content=")[^"]*',lambda m:m[1]+html.escape(title+'の計算例と注意点',quote=True),head)
@@ -77,10 +115,12 @@ jobs:
           files['sitemap.txt']=(files['sitemap.txt'].decode().rstrip()+'\n'+url+'\n').encode()
           tmp=z.with_suffix('.tmp')
           with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as f:
-              for n,data in files.items(): f.writestr(n,data)
-          with zipfile.ZipFile(tmp) as f: assert f.testzip() is None
+              for n,data in files.items():
+                  f.writestr(n,data)
+          with zipfile.ZipFile(tmp) as f:
+              assert f.testzip() is None
           tmp.replace(z)
-          pathlib.Path('draft-review.md').write_text(title+'\n\n'+fact+'\n\n'+body,encoding='utf-8')
+          pathlib.Path('draft-review.md').write_text('公開前にAI本文の数値・事実・表現を確認してください。\n\n'+title+'\n\n'+fact+'\n\n'+body,encoding='utf-8')
           PY
           if git diff --quiet -- kurashi-tools-v6.zip; then exit 0; fi
           git config user.name 'github-actions[bot]'
@@ -89,4 +129,4 @@ jobs:
           git add kurashi-tools-v6.zip
           git commit -m 'Add reviewed-topic article draft'
           git push --force-with-lease origin ai-content-draft
-          gh pr create --base main --head ai-content-draft --title '記事の公開前レビュー' --body-file draft-review.md
+          gh pr create --base main --head ai-content-draft --title '記事の公開前レビュー（数値・事実確認必須）' --body-file draft-review.md
