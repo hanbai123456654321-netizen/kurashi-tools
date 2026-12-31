@@ -12,7 +12,7 @@ concurrency:
 jobs:
   draft:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - name: Generate and validate draft
@@ -25,7 +25,7 @@ jobs:
             echo 'Existing draft awaits review'; exit 0
           fi
           python - <<'PY'
-          import os, json, urllib.request, zipfile, html, re, pathlib, xml.etree.ElementTree as ET
+          import time, urllib.error, os, json, urllib.request, zipfile, html, re, pathlib, xml.etree.ElementTree as ET
           from datetime import date
           z = pathlib.Path('kurashi-tools-v6.zip')
           base = 'https://kurashi-tools-eqz.pages.dev'
@@ -42,9 +42,19 @@ jobs:
           if tool=='rent': fact=f'{a:,}円の60%は{a*60//100:,}円、40%は{a*40//100:,}円です。'
           elif tool=='food': fact='30,000円を4週間に均等配分すると週7,500円です。月の日数によって調整が必要です。'
           else: fact=f'{a:,}円 × {b}か月 = {a*b:,}円です。'
-          prompt=f'日本語の生活費解説記事の下書き。題名: {title}。確定した計算例: {fact}。数字、制度、税、投資、外部リンク、HTML、Markdownを追加せず、実践方法と注意点を普通の文章で3段落、合計300〜600文字。本文だけを返す。'
-          req=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',data=json.dumps({'contents':[{'parts':[{'text':prompt}]}],'generationConfig':{'maxOutputTokens':2048}}).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'})
-          with urllib.request.urlopen(req,timeout=90) as r: result=json.load(r)
+          prompt=f'日本語の生活費解説記事の下書き。題名: {title}。確定した計算例: {fact}。数字（漢数字も含む）、制度、税、投資、外部リンク、HTML、Markdownを追加せず、実践方法と注意点を普通の文章で3段落、合計300〜600文字。本文だけを返す。'
+          req=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',data=json.dumps({'contents':[{'parts':[{'text':prompt}]}],'generationConfig':{'maxOutputTokens':4096}}).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'})
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(req,timeout=180) as r: result=json.load(r)
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code not in (500,502,503,504) or attempt==2: raise
+                  print(f'Temporary HTTP {e.code}; retrying')
+              except (TimeoutError, urllib.error.URLError):
+                  if attempt==2: raise
+                  print('Temporary connection failure; retrying')
+              time.sleep(15*(attempt+1))
           c=result['candidates'][0]
           if c.get('finishReason')!='STOP': raise ValueError('Incomplete response')
           body='\n'.join(p.get('text','') for p in c['content']['parts'] if not p.get('thought')).strip()
