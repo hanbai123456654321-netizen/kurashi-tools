@@ -15,10 +15,10 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Generate and validate article
         id: generate
@@ -35,7 +35,10 @@ jobs:
           import zipfile
           import urllib.request
           import urllib.error
+          import difflib
           import xml.etree.ElementTree as ET
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
 
           z = pathlib.Path('kurashi-tools-v6.zip')
           base = 'https://kurashi-tools-eqz.pages.dev'
@@ -48,277 +51,413 @@ jobs:
                   if not n.endswith('/')
               }
 
+          original = dict(files)
           home = files['index.html'].decode()
 
-          topics = [
-              ('rent-split-example','家賃12万円を6対4で分担する例','rent',120000,60,'split'),
-              ('food-budget-example','食費3万円を週単位で管理する例','food',30000,4,'divide'),
-              ('subscription-example','月額2000円のサブスクを年間予算に換算する例','subscription',2000,12,'multiply'),
-              ('saving-example','毎月2万円を12か月積み立てる例','saving',20000,12,'multiply'),
-              ('rent-split-100000','家賃10万円を7対3で分担する場合','rent',100000,70,'split'),
-              ('rent-split-150000','家賃15万円を折半する場合','rent',150000,50,'split'),
-              ('saving-30000','毎月3万円を1年間貯金するといくら？','saving',30000,12,'multiply'),
-              ('saving-50000','毎月5万円を2年間貯金する場合','saving',50000,24,'multiply'),
-              ('subscription-980','月額980円のサブスクの年間費用','subscription',980,12,'multiply'),
-              ('subscription-5000','月額5000円の固定費を年間で考える','subscription',5000,12,'multiply'),
-              ('food-budget-40000','食費4万円を週単位で管理する方法','food',40000,4,'divide'),
-              ('food-budget-60000','二人暮らしの食費6万円の管理方法','food',60000,4,'divide'),
-              ('saving-10000','毎月1万円を3年間貯金する場合','saving',10000,36,'multiply'),
-              ('saving-20000-24','毎月2万円を2年間貯金する場合','saving',20000,24,'multiply'),
-              ('saving-40000','毎月4万円を1年間貯金する場合','saving',40000,12,'multiply'),
-              ('rent-split-80000','家賃8万円を6対4で分担する場合','rent',80000,60,'split'),
-              ('rent-split-140000','家賃14万円を7対3で分担する場合','rent',140000,70,'split'),
-              ('subscription-1500','月額1500円のサービスの年間費用','subscription',1500,12,'multiply'),
-              ('food-budget-20000','月2万円の食費を週単位で管理する方法','food',20000,4,'divide'),
-              ('saving-60000','毎月6万円を1年間貯金する場合','saving',60000,12,'multiply')
-          ]
+          tools = {
+              'rent': '家賃負担',
+              'saving': '貯金計画',
+              'electric': '電気代',
+              'settle': '立替精算',
+              'budget': '同棲生活費',
+              'moving': '引越し初期費用',
+              'unit': '食品単価',
+              'subscription': 'サブスク管理',
+              'target': '貯金目標',
+              'annual': '額面年収',
+              'hourly': '時給換算',
+              'discount': '割引価格',
+              'food': '食費管理',
+              'rent-limit': '家賃予算',
+              'net-estimate': '手取り概算'
+          }
 
-          topic = next(
-              (
-                  t for t in topics
-                  if t[0]+'.html' not in files
-                  and t[2]+'.html' in files
-              ),
-              None
-          )
+          tools = {
+              k: v for k, v in tools.items()
+              if k + '.html' in files
+          }
 
-          if topic is None:
-              print('No eligible unused topics')
-              raise SystemExit(0)
+          titles = []
+          existing_bodies = []
 
-          slug,title,tool,a,b,mode = topic
+          for n, data in files.items():
+              if not n.endswith('.html'):
+                  continue
 
-          if mode == 'split':
-              x = a*b//100
-              y = a-x
-              fact = (
-                  f'{a:,}円の{b}%は{x:,}円、'
-                  f'{100-b}%は{y:,}円です。'
+              s = data.decode('utf-8', errors='replace')
+              m = re.search(
+                  r'<title>(.*?)</title>',
+                  s, re.S
               )
-          elif mode == 'divide':
-              fact = (
-                  f'{a:,}円を{b}週間に均等配分すると'
-                  f'週{a//b:,}円です。'
-                  '実際には月の日数に応じて調整してください。'
-              )
-          else:
-              fact = f'{a:,}円 × {b}か月 = {a*b:,}円です。'
 
-          prompt = (
-              '日本語の生活費解説記事を書いてください。'
-              f'題名：{title}。'
-              f'確定済みの計算結果：{fact}。'
-              '計算結果は本文で繰り返さない。'
-              '具体的な管理方法、失敗を防ぐ工夫、注意点を書く。'
-              '数字や金額、税制、法律、投資、外部URLは追加しない。'
-              '見出し、Markdown、HTMLは不要。'
-              '断定的な保証や誇張表現は禁止。'
-              '自然な日本語で三段落、300〜600文字。'
-              '本文だけを返してください。'
-          )
+              if m:
+                  titles.append(
+                      html.unescape(
+                          m.group(1).split('|')[0].strip()
+                      )
+                  )
+
+              if n[:-5] not in tools:
+                  m = re.search(
+                      r'<article>(.*?)</article>',
+                      s, re.S
+                  )
+                  if m:
+                      existing_bodies.append(
+                          re.sub(r'<[^>]+>', '', m.group(1))
+                      )
+
+          month = datetime.now(
+              ZoneInfo('Asia/Tokyo')
+          ).month
+
+          prompt = f"""
+          日本の生活費計算サイトの記事を制作してください。
+
+          現在の月：{month}月
+
+          利用可能な計算ツール：
+          {json.dumps(tools, ensure_ascii=False)}
+
+          既存ページのタイトル：
+          {json.dumps(titles, ensure_ascii=False)}
+
+          条件：
+          ・実際に生活者が抱える具体的な悩みを扱う
+          ・季節性も考慮する
+          ・既存記事と異なるテーマにする
+          ・金額だけを変えた類似記事は禁止
+          ・税制、法律、投資、医療、制度の解説は禁止
+          ・未確認の統計や相場は書かない
+          ・数字や金額を本文に追加しない
+          ・外部URL、HTML、Markdownは禁止
+          ・検索需要を実測したとは主張しない
+          ・誇張や断定的な保証は禁止
+          ・実践方法を具体的に説明する
+          ・本文は500〜1500文字
+          ・見出しは本文と分離する
+
+          以下のJSON形式だけで返してください。
+
+          {{
+            "slug": "英小文字とハイフンのURL名",
+            "title": "日本語の記事タイトル",
+            "description": "記事の説明文",
+            "tool": "利用可能なツールのキー",
+            "sections": [
+              {{
+                "heading": "見出し",
+                "body": "本文"
+              }},
+              {{
+                "heading": "見出し",
+                "body": "本文"
+              }},
+              {{
+                "heading": "見出し",
+                "body": "本文"
+              }}
+            ]
+          }}
+          """
 
           req = urllib.request.Request(
               'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',
               data=json.dumps({
-                  'contents':[
-                      {'parts':[{'text':prompt}]}
+                  'contents': [
+                      {'parts': [{'text': prompt}]}
                   ],
-                  'generationConfig':{
-                      'maxOutputTokens':4096
+                  'generationConfig': {
+                      'maxOutputTokens': 4096,
+                      'responseMimeType': 'application/json'
                   }
               }).encode(),
               headers={
-                  'x-goog-api-key':os.environ['GEMINI_API_KEY'],
-                  'Content-Type':'application/json'
+                  'x-goog-api-key':
+                      os.environ['GEMINI_API_KEY'],
+                  'Content-Type': 'application/json'
               }
           )
 
           for attempt in range(3):
               try:
                   with urllib.request.urlopen(
-                      req,timeout=180
+                      req, timeout=180
                   ) as r:
-                      result=json.load(r)
+                      result = json.load(r)
                   break
+
               except urllib.error.HTTPError as e:
-                  if e.code not in (500,502,503,504) or attempt==2:
+                  if e.code not in (
+                      429, 500, 502, 503, 504
+                  ) or attempt == 2:
                       raise
-                  print(f'Temporary HTTP {e.code}')
-              except (TimeoutError,urllib.error.URLError):
-                  if attempt==2:
+                  print('Temporary HTTP error:', e.code)
+
+              except (TimeoutError, urllib.error.URLError):
+                  if attempt == 2:
                       raise
                   print('Temporary connection failure')
 
-              time.sleep(15*(attempt+1))
+              time.sleep(15 * (attempt + 1))
 
-          c=result['candidates'][0]
+          c = result['candidates'][0]
 
-          if c.get('finishReason')!='STOP':
+          if c.get('finishReason') != 'STOP':
               raise ValueError('Incomplete response')
 
-          body='\n'.join(
-              p.get('text','')
+          raw = ''.join(
+              p.get('text', '')
               for p in c['content']['parts']
               if not p.get('thought')
-          ).strip()
+          )
 
-          body=re.sub(r'(?m)^\s*#{1,6}\s+','',body)
-          body=body.replace('**','').replace('__','').strip()
+          article_data = json.loads(raw)
 
-          if not 150<=len(body)<=1500:
+          slug = article_data['slug'].strip()
+          title = article_data['title'].strip()
+          description = article_data['description'].strip()
+          tool = article_data['tool']
+          sections = article_data['sections']
+
+          if not re.fullmatch(
+              r'[a-z][a-z0-9-]{4,79}', slug
+          ):
+              raise ValueError('Invalid slug')
+
+          if slug + '.html' in files:
+              raise ValueError('Duplicate URL')
+
+          if tool not in tools:
+              raise ValueError('Unknown tool')
+
+          if not 8 <= len(title) <= 65:
+              raise ValueError('Invalid title')
+
+          if not 15 <= len(description) <= 160:
+              raise ValueError('Invalid description')
+
+          if not 3 <= len(sections) <= 6:
+              raise ValueError('Invalid section count')
+
+          body = '\n'.join(
+              s['heading'] + '\n' + s['body']
+              for s in sections
+          )
+
+          if not 500 <= len(body) <= 2000:
               raise ValueError('Invalid article length')
 
-          if re.search(r'[<>]|https?://',body):
+          content = title + description + body
+
+          if re.search(r'[<>]|https?://', content):
               raise ValueError('Unexpected HTML or URL')
 
-          if re.search(r'[0-9０-９]',body):
+          if re.search(r'[0-9０-９]', body):
               raise ValueError('Unexpected numeric claims')
 
-          if any(w in body for w in [
+          banned = [
               '絶対に儲かる',
               '必ず成功',
               '確実に稼げる',
-              '元本保証'
-          ]):
+              '元本保証',
+              '必ず節約できる'
+          ]
+
+          if any(w in content for w in banned):
               raise ValueError('Unsupported guarantee')
 
-          assert '</head>' in home
-          assert '</main>' in home
+          for old in titles:
+              similarity = difflib.SequenceMatcher(
+                  None, title, old
+              ).ratio()
 
-          head=home.split('</head>',1)[0]
+              if similarity >= 0.75:
+                  raise ValueError('Similar existing title')
 
-          head=re.sub(
+          for old in existing_bodies:
+              similarity = difflib.SequenceMatcher(
+                  None, body, old
+              ).ratio()
+
+              if similarity >= 0.65:
+                  raise ValueError('Similar existing article')
+
+          head = home.split('</head>', 1)[0]
+
+          head = re.sub(
               r'<title>.*?</title>',
-              '<title>'+html.escape(title)+' | くらし計算室</title>',
+              '<title>' + html.escape(title)
+              + ' | くらし計算室</title>',
               head,
               flags=re.S
           )
 
-          head=re.sub(
+          head = re.sub(
               r'(<meta name="description" content=")[^"]*',
-              lambda m:m[1]+html.escape(
-                  title+'の計算例と家計管理の注意点',
-                  quote=True
+              lambda m: m[1] + html.escape(
+                  description, quote=True
               ),
               head
           )
 
-          head=head.replace(
-              base+'/"',
-              base+'/'+slug+'"'
+          head = head.replace(
+              base + '/"',
+              base + '/' + slug + '"'
           )
 
-          paragraphs=''.join(
-              '<p>'+html.escape(p.strip())+'</p>'
-              for p in body.splitlines()
-              if p.strip()
+          head = head.replace(
+              'content="website"',
+              'content="article"'
           )
 
-          tool_names={
-              'rent':'家賃計算ツール',
-              'food':'食費計算ツール',
-              'subscription':'サブスク費用計算ツール',
-              'saving':'貯金計算ツール'
-          }
+          parts = []
 
-          article=(
-              head+'</head><body>'
+          for s in sections:
+              parts.append(
+                  '<h2>'
+                  + html.escape(s['heading'])
+                  + '</h2>'
+              )
+
+              for p in s['body'].splitlines():
+                  if p.strip():
+                      parts.append(
+                          '<p>'
+                          + html.escape(p.strip())
+                          + '</p>'
+                      )
+
+          shop = ''
+
+          if tool in {
+              'rent', 'settle', 'budget',
+              'moving', 'food', 'rent-limit'
+          }:
+              m = re.search(
+                  r'<aside class="shop">.*?</aside>',
+                  home, re.S
+              )
+              if m:
+                  shop = m.group(0)
+
+          tracking = (
+              '<script>'
+              "document.addEventListener('click',"
+              "function(e){"
+              "const a=e.target.closest('a[data-booth]');"
+              "if(a&&typeof gtag==='function')"
+              "gtag('event','booth_click',"
+              "{product_name:a.dataset.booth});"
+              "});"
+              '</script>'
+          )
+
+          article = (
+              head + '</head><body>'
               '<header><a href="/">くらし計算室</a></header>'
-              '<main><h1>'+html.escape(title)+'</h1>'
-              '<article><h2>計算例</h2>'
-              '<p>'+html.escape(fact)+'</p>'
-              '<h2>使い方と注意点</h2>'
-              +paragraphs+'</article>'
+              '<main><h1>' + html.escape(title) + '</h1>'
+              '<article>' + ''.join(parts) + '</article>'
               '<h2>関連する無料計算ツール</h2>'
-              '<p><a href="/'+tool+'">'
-              +tool_names[tool]+'を使う</a></p>'
-              '<p><a href="/">すべての計算ツールを見る</a></p>'
-              '<p><a href="/privacy">プライバシー</a></p>'
-              '</main></body></html>'
+              '<p><a href="/' + tool + '">'
+              + html.escape(tools[tool])
+              + 'の計算ツールを使う</a></p>'
+              + shop
+              + '<p><a href="/">すべての計算ツールを見る</a></p>'
+              '<p><small>本記事はAIを活用して作成しています。'
+              '実際の生活条件に合わせてご利用ください。'
+              '</small></p>'
+              '</main><footer>'
+              '<a href="/">ホーム</a>　'
+              '<a href="/privacy">プライバシー・免責</a>'
+              '</footer>'
+              + tracking
+              + '</body></html>'
           )
 
-          original=dict(files)
+          files[slug + '.html'] = article.encode()
 
-          files[slug+'.html']=article.encode()
+          assert '</main>' in home
 
-          files['index.html']=home.replace(
+          files['index.html'] = home.replace(
               '</main>',
-              '<p><a href="/'+slug+'">'
-              +html.escape(title)+'</a></p></main>',
+              '<p><a href="/' + slug + '">'
+              + html.escape(title)
+              + '</a></p></main>',
               1
           ).encode()
 
-          ns='http://www.sitemaps.org/schemas/sitemap/0.9'
-          ET.register_namespace('',ns)
+          ns = 'http://www.sitemaps.org/schemas/sitemap/0.9'
+          ET.register_namespace('', ns)
 
-          root=ET.fromstring(files['sitemap.xml'])
-          url=base+'/'+slug
+          root = ET.fromstring(files['sitemap.xml'])
+          url = base + '/' + slug
 
           assert url not in [
-              e.text for e in root.iter('{'+ns+'}loc')
+              e.text for e in root.iter('{' + ns + '}loc')
           ]
 
           ET.SubElement(
-              ET.SubElement(root,'{'+ns+'}url'),
-              '{'+ns+'}loc'
-          ).text=url
+              ET.SubElement(root, '{' + ns + '}url'),
+              '{' + ns + '}loc'
+          ).text = url
 
-          files['sitemap.xml']=ET.tostring(
+          files['sitemap.xml'] = ET.tostring(
               root,
               encoding='utf-8',
               xml_declaration=True
           )
 
-          files['sitemap.txt']=(
+          files['sitemap.txt'] = (
               files['sitemap.txt'].decode().rstrip()
-              +'\n'+url+'\n'
+              + '\n' + url + '\n'
           ).encode()
 
-          allowed={
+          allowed = {
               'index.html',
               'sitemap.xml',
               'sitemap.txt'
           }
 
-          for n,data in original.items():
+          for n, data in original.items():
               if n not in allowed:
-                  assert files[n]==data
+                  assert files[n] == data
 
           assert any(
-              re.fullmatch(r'google[^/]*\.html',n)
+              re.fullmatch(r'google[^/]*\.html', n)
               for n in files
           )
 
           ET.fromstring(files['sitemap.xml'])
 
-          tmp=z.with_suffix('.tmp')
+          tmp = z.with_suffix('.tmp')
 
           with zipfile.ZipFile(
-              tmp,'w',zipfile.ZIP_DEFLATED
+              tmp, 'w', zipfile.ZIP_DEFLATED
           ) as f:
-              for n,data in files.items():
-                  f.writestr(n,data)
+              for n, data in files.items():
+                  f.writestr(n, data)
 
           with zipfile.ZipFile(tmp) as f:
               assert f.testzip() is None
 
           tmp.replace(z)
 
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write('changed=true\n')
 
-          print('Article generated:',title)
-          print('URL:',url)
+          print('Article generated:', title)
+          print('URL:', url)
           PY
 
       - name: Setup Node.js
-        if: steps.generate.outputs.changed == 'true'
-        uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
       - name: Extract and validate website
-        if: steps.generate.outputs.changed == 'true'
+        if: ${{ !cancelled() }}
         run: |
           unzip -t kurashi-tools-v6.zip
           mkdir -p dist
@@ -338,7 +477,7 @@ jobs:
           git push origin HEAD:main
 
       - name: Deploy to Cloudflare
-        if: steps.generate.outputs.changed == 'true'
+        if: ${{ !cancelled() && steps.generate.outputs.changed == 'true' && success() }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
