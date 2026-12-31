@@ -48,5 +48,5 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           npx --yes wrangler@4 pages deploy dist \
-            --project-name=kurashi-tools-eqz \
+            --project-name=kurashi-tools \
             --branch=main
