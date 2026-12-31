@@ -1,0 +1,82 @@
+name: AI Content Draft
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 0 * * 1,4'
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: ai-content-draft
+  cancel-in-progress: false
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate and validate draft
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "$(gh pr list --state open --head ai-content-draft --json number --jq 'length')" != 0 ]; then
+            echo 'Existing draft awaits review'; exit 0
+          fi
+          python - <<'PY'
+          import os, json, urllib.request, zipfile, html, re, pathlib, xml.etree.ElementTree as ET
+          from datetime import date
+          z = pathlib.Path('kurashi-tools-v6.zip')
+          base = 'https://kurashi-tools-eqz.pages.dev'
+          with zipfile.ZipFile(z) as f:
+              assert f.testzip() is None
+              files = {n: f.read(n) for n in f.namelist() if not n.endswith('/')}
+          home = files['index.html'].decode()
+          topics = [('rent-split-example','家賃12万円を6対4で分担する例','rent',120000,60),('food-budget-example','食費3万円を週単位で管理する例','food',30000,25),('subscription-example','月額2000円のサブスクを年間予算に換算する例','subscription',2000,12),('saving-example','毎月2万円を12か月積み立てる例','saving',20000,12)]
+          topic = next((t for t in topics if t[0]+'.html' not in files), None)
+          if topic is None:
+              print('All curated topics completed'); raise SystemExit(0)
+          slug,title,tool,a,b = topic
+          assert tool+'.html' in files
+          if tool=='rent': fact=f'{a:,}円の60%は{a*60//100:,}円、40%は{a*40//100:,}円です。'
+          elif tool=='food': fact='30,000円を4週間に均等配分すると週7,500円です。月の日数によって調整が必要です。'
+          else: fact=f'{a:,}円 × {b}か月 = {a*b:,}円です。'
+          prompt=f'日本語の生活費解説記事の下書き。題名: {title}。確定した計算例: {fact}。数字、制度、税、投資、外部リンク、HTML、Markdownを追加せず、実践方法と注意点を普通の文章で3段落、合計300〜600文字。本文だけを返す。'
+          req=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',data=json.dumps({'contents':[{'parts':[{'text':prompt}]}],'generationConfig':{'maxOutputTokens':2048}}).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'})
+          with urllib.request.urlopen(req,timeout=90) as r: result=json.load(r)
+          c=result['candidates'][0]
+          if c.get('finishReason')!='STOP': raise ValueError('Incomplete response')
+          body='\n'.join(p.get('text','') for p in c['content']['parts'] if not p.get('thought')).strip()
+          if not 200<=len(body)<=900 or re.search(r'[<>#*0-9０-９]|https?://',body): raise ValueError('Draft failed basic checks')
+          head=home.split('</head>',1)[0]
+          head=re.sub(r'<title>.*?</title>',f'<title>{title} | くらし計算室</title>',head)
+          head=re.sub(r'(<meta name="description" content=")[^"]*',lambda m:m[1]+html.escape(title+'の計算例と注意点',quote=True),head)
+          head=head.replace(base+'/"',base+'/'+slug+'"')
+          paragraphs=''.join('<p>'+html.escape(p.strip())+'</p>' for p in body.splitlines() if p.strip())
+          files[slug+'.html']=(head+'</head><body><header><a href="/">くらし計算室</a></header><main><h1>'+title+'</h1><article><h2>計算例</h2><p>'+fact+'</p><h2>使い方と注意点</h2>'+paragraphs+'</article><p><a href="/'+tool+'">関連する無料計算ツール</a></p><p><a href="/">トップへ戻る</a> ・ <a href="/privacy">プライバシー</a></p></main></body></html>').encode()
+          assert '</main>' in home
+          files['index.html']=home.replace('</main>',f'<p><a href="/{slug}">{title}</a></p></main>',1).encode()
+          ns='http://www.sitemaps.org/schemas/sitemap/0.9'
+          ET.register_namespace('',ns)
+          root=ET.fromstring(files['sitemap.xml'])
+          url=base+'/'+slug
+          assert url not in [e.text for e in root.iter('{'+ns+'}loc')]
+          ET.SubElement(ET.SubElement(root,'{'+ns+'}url'),'{'+ns+'}loc').text=url
+          files['sitemap.xml']=ET.tostring(root,encoding='utf-8',xml_declaration=True)
+          files['sitemap.txt']=(files['sitemap.txt'].decode().rstrip()+'\n'+url+'\n').encode()
+          tmp=z.with_suffix('.tmp')
+          with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as f:
+              for n,data in files.items(): f.writestr(n,data)
+          with zipfile.ZipFile(tmp) as f: assert f.testzip() is None
+          tmp.replace(z)
+          pathlib.Path('draft-review.md').write_text(title+'\n\n'+fact+'\n\n'+body,encoding='utf-8')
+          PY
+          if git diff --quiet -- kurashi-tools-v6.zip; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B ai-content-draft
+          git add kurashi-tools-v6.zip
+          git commit -m 'Add reviewed-topic article draft'
+          git push --force-with-lease origin ai-content-draft
+          gh pr create --base main --head ai-content-draft --title '記事の公開前レビュー' --body-file draft-review.md
