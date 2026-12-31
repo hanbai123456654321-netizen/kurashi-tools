@@ -1,0 +1,84 @@
+name: AI Content Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Test Gemini API
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import urllib.request
+
+          base = "https://generativelanguage.googleapis.com/v1beta/"
+          headers = {
+              "x-goog-api-key": os.environ["GEMINI_API_KEY"],
+              "Content-Type": "application/json"
+          }
+
+          req = urllib.request.Request(
+              base + "models", headers=headers
+          )
+
+          with urllib.request.urlopen(req, timeout=30) as r:
+              models = json.load(r).get("models", [])
+
+          candidates = [
+              m["name"] for m in models
+              if "flash" in m["name"]
+              and "generateContent" in m.get(
+                  "supportedGenerationMethods", []
+              )
+              and not any(x in m["name"] for x in
+                  ["preview", "image", "audio", "experimental", "-exp", "tts", "live"])
+          ]
+
+          if not candidates:
+              raise RuntimeError("No compatible model found")
+
+          model = candidates[0]
+          print("Selected model:", model)
+
+          data = {
+              "contents": [{
+                  "parts": [{
+                      "text": "くらし計算室向けに、家計管理の役に立つ短い日本語の解説記事を作成してください。"
+                  }]
+              }],
+              "generationConfig": {
+                  "maxOutputTokens": 2048
+              }
+          }
+
+          req = urllib.request.Request(
+              base + model + ":generateContent",
+              data=json.dumps(data).encode(),
+              headers=headers
+          )
+
+          with urllib.request.urlopen(req, timeout=90) as r:
+              result = json.load(r)
+
+          parts = result["candidates"][0]["content"]["parts"]
+          article = "\n".join(
+              p.get("text", "") for p in parts
+              if not p.get("thought", False)
+          ).strip()
+
+          if not article:
+              raise RuntimeError("Empty response")
+
+          print(article)
+          print("AI generation successful")
+          PY
